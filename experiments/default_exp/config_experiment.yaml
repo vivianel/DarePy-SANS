@@ -250,14 +250,9 @@ merging_settings:
     2: 0
     17.5: 45
     1.9: 0
+  
   run_step_2_merging: false       # Merge overlapping regions
-  run_step_3_interpolation: false # Interpolate to common q-grid
-
-  interp_type: log    # Resampling spacing: 'log' or 'lin'
-  interp_points: 150  # Total points in final merged curve
-  run_step_4_incoherent: false    # Fit and subtract flat incoherent background
-  last_points_to_fit: 10 # Points used for Porod/Background estimation
-  scale_subtraction: 0.9  # by how much should the calculated incoherent background be scaled before subtraction
+  
   run_step_3_sample_background: true
   background_sample: EC
   background_scale: 0.8
@@ -265,3 +260,8 @@ merging_settings:
   background_scale_mode: auto
   background_scale_region: low_q
   background_scale_points: 30
+  
+  run_step_4_incoherent: false    # Fit and subtract flat incoherent background
+  last_points_to_fit: 10 # Points used for Porod/Background estimation
+  scale_subtraction: 0.9  # by how much should the calculated incoherent background be scaled before subtraction
+  
