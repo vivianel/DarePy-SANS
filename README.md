@@ -74,7 +74,7 @@ python darepy/caller_merging.py $cfg --review-only --refresh-table
 
 # Step 2: use the saved table. Steps 3 and 4 remain separate.
 python darepy/caller_merging.py $cfg --merging-only
-python darepy/caller_merging.py $cfg --background-only
+python darepy/caller_subtraction.py $cfg --background-only
 ```
 
 Globally excluded scans cannot be re-enabled by the merging table. Use
@@ -156,10 +156,42 @@ python darepy/caller_listing.py $cfg --set "pipeline_control.force_reintegrate=t
 ```
 
 Explicit edits are validated before replacing the configuration, preserving its
-comments. Without a processing-mode option,
-`caller_merging` follows the enabled steps in `merging_settings`: step 1 now
-refreshes the review table without generating batch preview figures. Both callers
-provide `--help`. If `analysis_flags.add_id` is set, outputs use
+comments. Panel 8 uses caller_merging.py and Panel 9 uses caller_subtraction.py.
+
+### Run and debug Panels 8 and 9
+
+Run each caller once to create missing tables, edit the CSVs under
+`analysis/merged`, then repeat the command to process the selections.
+When tables exist, use `--review-only` to refresh without processing.
+
+```powershell
+python darepy/caller_merging.py $cfg
+python darepy/caller_subtraction.py $cfg
+```
+
+Panel 8 reads `merging_table.csv` and respects `run_step_2_merging`.
+Panel 9 reads `subtract` in `background_subtraction_table.csv` and `enabled`
+in `incoherent_subtraction_table.csv`. It runs selected solvent rows first,
+then selected incoherent rows. Use `--background-only` to restrict this to
+YAML-enabled stages. Use `--run` to process saved tables explicitly.
+
+In Spyder, open either caller and set the file's command-line options to the
+quoted YAML path, optionally followed by `--review-only` or `--run`.
+Omit the path for the active experiment. Set breakpoints and debug the file.
+Alternatively, from the repository root in the IPython console:
+
+```python
+from darepy import caller_merging, caller_subtraction
+cfg = "C:/path/to/config_experiment.yaml"
+caller_merging.main([cfg, "--review-only"])
+# Save edits to merging_table.csv before continuing.
+caller_merging.main([cfg, "--run"])
+caller_subtraction.main([cfg, "--review-only"])
+# Save edits to the subtraction CSVs before continuing.
+caller_subtraction.main([cfg, "--run"])
+```
+
+If `analysis_flags.add_id` is set, outputs use
 `analysis_<add_id>` instead of `analysis`.
 
 ### Flexible masks and beam centre
@@ -362,15 +394,15 @@ Both stages work without the GUI:
 
 ```powershell
 # Create the CSV, optionally marking initial reference names in the config.
-python darepy/caller_merging.py $cfg --background-review-only --set "merging_settings.background_references=[D2O,H2O]"
+python darepy/caller_subtraction.py $cfg --background-review-only --set "merging_settings.background_references=[D2O,H2O]"
 # Edit the CSV's flags, reference names and factors, then run the selected rows.
-python darepy/caller_merging.py $cfg --solvent-only
+python darepy/caller_subtraction.py $cfg --solvent-only
 # Optionally import a separately edited CSV without running processing.
-python darepy/caller_merging.py $cfg --background-review-only --apply-background-table "edited_background_table.csv"
+python darepy/caller_subtraction.py $cfg --background-review-only --apply-background-table "edited_background_table.csv"
 # Create the independent incoherent table (no solvent step required).
-python darepy/caller_merging.py $cfg --incoherent-review-only
+python darepy/caller_subtraction.py $cfg --incoherent-review-only
 # Edit enabled, source, last_points, qmin/qmax and factor in the CSV, then run.
-python darepy/caller_merging.py $cfg --incoherent-only
+python darepy/caller_subtraction.py $cfg --incoherent-only
 ```
 
 The older `background_sample`, `background_scale_region` and

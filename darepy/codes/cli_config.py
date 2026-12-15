@@ -8,11 +8,13 @@ import sys
 from metadata_html import format_exclusion_selection, parse_exclusion_selection
 
 
-def add_options(parser):
+def add_options(parser, *, scans=True):
     parser.add_argument('config', nargs='?', help='Config YAML; omitted uses the active experiment.')
     parser.add_argument('--check-config', action='store_true', help='Adapt/check the config and report changes without processing data.')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
                         help='Save a YAML value, e.g. merging_settings.skip_start[1.9]=5. Repeatable.')
+    if not scans:
+        return
     parser.add_argument('--include-scans', default='', metavar='SCANS', help='Comma-separated scans or inclusive ranges.')
     parser.add_argument('--exclude-scans', default='', metavar='SCANS', help='Comma-separated scans or inclusive ranges.')
 
@@ -117,3 +119,23 @@ def update_config(args, current, inventory=False):
     temporary.replace(filename)
     print(f'Saved configuration: {filename.resolve()}')
     return document
+
+
+def processing_config(args):
+    """Reload each experiment without leaving changed arguments in Spyder."""
+    from utils import load_config
+    previous = sys.argv
+    try:
+        sys.argv = [previous[0]]
+        normalize_paths(args)
+        config = update_config(args, load_config())
+    finally:
+        sys.argv = previous
+    if args.check_config:
+        print('Configuration check complete. No curves processed.')
+        return None, None
+    base = Path(config['analysis_paths']['project_base'])
+    if not base.is_absolute():
+        base = config_path(args.config).resolve().parent / base
+    suffix = config.get('analysis_flags', {}).get('add_id', '')
+    return config, str(base / (f'analysis_{suffix}' if suffix else 'analysis'))

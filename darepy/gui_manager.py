@@ -409,15 +409,15 @@ class DarePyGUI:
     def fill_notebook(self):
         bg = self.root.cget('bg')
 
-        # --- TAB 1: GLOBAL SETUP ---
-        s1, f1 = self.create_scrollable_tab(self.notebook, "1. Global Setup")
+        # --- GLOBAL SETUP ---
+        s1, f1 = self.create_scrollable_tab(self.notebook, "Global Setup")
         tk.Button(f1, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
         self.build_config_area(s1, "Analysis Paths", "analysis_paths")
         self.build_config_area(s1, "Instrument", "instrument_setup")
         self.build_config_area(s1, "Sample Environment", "sample_environment")
 
-        s2, f2 = self.create_scrollable_tab(self.notebook, "2. Pipeline control")
+        s2, f2 = self.create_scrollable_tab(self.notebook, "1. Pipeline Control")
         self.pipeline_tab = self.notebook.tabs()[-1]
         self.pipeline_scroll = s2.master
         self.build_config_area(s2, "Pipeline Control", "pipeline_control")
@@ -442,10 +442,37 @@ class DarePyGUI:
         self.build_config_area(s3, "Rename Settings", "rename_samples")
 
         # --- TAB 3: 2D VISUALIZATION ---
-        s4, f4 = self.create_scrollable_tab(self.notebook, "3. 2D Visualization")
-        tk.Button(f4, text="GENERATE 2D PLOTS/GIF", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
-                  command=lambda: self.run_script("caller_plot_2Dpattern.py")).pack(fill="x")
-        self.build_config_area(s4, "Plot 2D Settings", "plot_2d")
+        patterns_tab = ttk.Frame(self.notebook)
+        self.notebook.add(patterns_tab, text="3. 2D Visualization")
+        toolbar = ttk.Frame(patterns_tab)
+        toolbar.pack(fill="x")
+        content = ttk.Frame(patterns_tab)
+        content.pack(fill="both", expand=True)
+        previous = None
+
+        def load_patterns(event=None):
+            nonlocal previous
+            try:
+                from darepy.codes.pattern_viewer import Patterns, Viewer
+                config = self.preview_configuration()
+                settings = (self.config_file, config["analysis_paths"], config["instrument_setup"],
+                            config["detector_geometry"], config["plot_2d"],
+                            config.get("pipeline_control", {}).get("wavelength"))
+                if event is not None and settings == previous:
+                    return
+                for child in content.winfo_children():
+                    child.destroy()
+                source = Patterns(config, self.config_file)
+                Viewer(content, source).pack(fill="both", expand=True)
+                previous = settings
+            except Exception as exc:
+                previous = None
+                for child in content.winfo_children():
+                    child.destroy()
+                ttk.Label(content, text=f"Could not load patterns. {exc}", wraplength=600).pack(pady=20)
+
+        ttk.Button(toolbar, text="Refresh scans", command=load_patterns).pack(side="left", padx=8)
+        patterns_tab.bind("<Map>", load_patterns)
 
         # --- TAB 4: MASK & CENTER ---
         s5, f5 = self.create_scrollable_tab(self.notebook, "4. Mask & Center")
@@ -800,14 +827,14 @@ class DarePyGUI:
         except ValueError as error:
             self.log_to_console(f'Solvent table: {error}')
             return
-        self.run_script('caller_merging.py', ('--solvent-only',))
+        self.run_script('caller_subtraction.py', ('--solvent-only',))
 
     def run_reviewed_incoherent(self):
         if getattr(self, '_active_process', None) is not None:
             self.log_to_console('A script is already running. Wait for it to finish.')
             return
         if self.incoherent_review.save():
-            self.run_script('caller_merging.py', ('--incoherent-only',))
+            self.run_script('caller_subtraction.py', ('--incoherent-only',))
 
     def merging_analysis_directory(self):
         def value(section, key, default):
