@@ -14,7 +14,7 @@ from tabulate import tabulate
 from metadata_html import write_measurement_html
 from utils import find_hdf_by_identifier, parse_scan_list, load_hdf, create_analysis_folder, save_results, load_thickness
 
-def list_files(config, result):
+def list_files(config, result, *, persist=True):
     # Initialize dictionary for storing metadata
     class_files = {'name_hdf': [], 'scan': [], 'sample_name': [], 'date': [], 'start_time': [],
                    'end_time': [], 'att': [],
@@ -112,7 +112,8 @@ def list_files(config, result):
     keep = [i for i, scan in enumerate(class_files['scan']) if scan not in exclude_files]
     class_files = {key: [values[i] for i in keep] for key, values in class_files.items()}
     result['overview']['all_files'] = class_files
-    save_results(path_dir_an, result)
+    if persist:
+        save_results(path_dir_an, result)
 
     save_file = os.path.join(path_dir_an, 'config.npy')
     with open(save_file, 'wb') as handle:
@@ -157,6 +158,10 @@ def select_detector_distances(config, result):
 
     class_files = result['overview']['all_files']
 
+    # Rebuild only current scattering groups. Never reuse a previous distance.
+    for key in list(result['overview']):
+        if key.startswith(('det_files_', 'calibration_map_')):
+            del result['overview'][key]
     unique_det = np.unique(class_files['detx_m'])
 
     for jj in unique_det:
@@ -179,6 +184,10 @@ def select_detector_distances(config, result):
                 # We simply append the file metadata to our virtual list
                 for iii in list_det:
                     class_det[iii].append(class_files[iii][ii])
+
+        if not class_det['name_hdf']:
+            print(f'Skipping {jj:g} m: no scattering scans with positive exposure.')
+            continue
 
         print('\n' + '%' * 50)
         print(f'   For sample-detector distance: {string}m')

@@ -31,7 +31,11 @@ def settings(values):
     result['integration_spacing']=str(result.get('integration_spacing','linear')).lower()
     if result['integration_spacing'] not in ('linear','logarithmic'):
         raise ValueError('Integration spacing must be linear or logarithmic.')
-    result['ranges']=pixel_ranges(result.get('pixel_range_azim','10:50'))
+    value = result.get('pixel_range_azim')
+    if value is None or not str(value).strip():
+        value = '10:50'
+    result['pixel_range_azim'] = value
+    result['ranges'] = pixel_ranges(value)
     result['save_format_2d']=result.get('save_format_2d','nist_ascii')
     if result['save_format_2d'] not in ('nist_ascii','array_2d'):
         raise ValueError('2D data format must be nist_ascii or array_2d.')

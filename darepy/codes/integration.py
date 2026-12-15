@@ -115,10 +115,14 @@ def integrate(config, result, det_str, path_rad_int, path_det):
                 file_name_1 = make_file_name(path_det_save, 'radial_integ', 'dat', sample_name, det_str, scanNr, 0)
                 file_path = Path(file_name_1)
                 if file_path.is_file():
-                    print(f"  -> Skip: Scan {scanNr} ('{sample_name}') already integrated or incomplete.")
-                    continue
+                    mode = 'on' if physics.get('apply_transmission', False) else 'off'
+                    with file_path.open(encoding='utf8', errors='replace') as saved:
+                        header = ''.join(saved.readline() for _ in range(2))
+                    if f'transmission correction: {mode}' in header:
+                        print(f'  -> Skip: Scan {scanNr} already integrated with transmission {mode}.')
+                        continue
+                    print(f'  -> Reintegrating scan {scanNr}: transmission mode changed or unknown.')
 
-        print(f"\n--- Reducing Scan {scanNr} ({sample_name}) ---")
         for ff in range(frame_nr_total):
             current_log = [scanNr, sample_name, ff]
 
@@ -377,7 +381,8 @@ def radial_integ(config, result, img1, file_name, det_str, ii, img1_variance=Non
         # 3. Stack and Export as 4 columns
         data_save = np.column_stack((q, I, sigma, dq))
         header_text = ('q (A-1), absolute intensity  I (1/cm), standard deviation, dq (A-1)\n'
-                       f"q sampling: {values.get('integration_spacing','linear')}; geometry-fixed bins")
+                       f"q sampling: {values.get('integration_spacing','linear')}; geometry-fixed bins; "
+                       f"transmission correction: {'on' if config.get('physics_corrections', {}).get('apply_transmission') else 'off'}")
 
         np.savetxt(file_name, data_save, delimiter=',', header=header_text, comments='# ')
 

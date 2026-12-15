@@ -87,100 +87,47 @@ analysis_folder = create_analysis_folder(configuration)
 apply_transmission = configuration['physics_corrections'].get('apply_transmission', False)
 result_file = os.path.join(analysis_folder, 'result.npy')
 
-# Flag to determine whether we need to trigger transmission calculations
-should_run_transmission = False
-result = None
+def load_workspace():
+    if not os.path.isfile(result_file):
+        return {}
+    with open(result_file, 'rb') as stream:
+        return pickle.load(stream)
 
 
-# ==========================================
-# STEP 3: MANAGE flow & INITIALIZE WORKSPACE
-# ==========================================
-if os.path.exists(result_file):
-    print(f"📦 Loading previously calculated results from: {result_file}")
-    with open(result_file, 'rb') as f:
-        result = pickle.load(f)
+def has_transmissions(workspace):
+    inventory = workspace.get('overview', {}).get('all_files', {})
+    names = inventory.get('name_hdf', [])
+    return len(names) > 0 and len(inventory.get('transmission', [])) == len(names)
 
 
-    # If transmission is disabled in the config, clear any cached transmission data
-    if not apply_transmission:
-        print("🧹 'Apply Transmission' is disabled. Clearing cached transmission data from loaded results.")
-        result['transmission'] = {}
-    # -------------------------
-
-    # If results exist, but do not have results['transmission'] populated, trigger calculation in case apply_transmission is True
-    elif apply_transmission and (not result.get('transmission') or len(result.get('transmission', {})) == 0):
-        print("⚠️ Results exist, but do not contain 'transmission' data. Triggering automated calculation.")
-        should_run_transmission = True
+result = load_workspace()
+if apply_transmission:
+    if not has_transmissions(result):
+        if not ext_cfg.get('pipeline_control', {}).get('run_transmission', True):
+            sys.exit('No saved transmission values. Disable Apply Transmission for uncorrected '
+                     'integration or enable transmission calculation.')
+        print('Calculating requested transmission corrections...')
+        cmd = [sys.executable, os.path.join(current_script_dir, 'caller_transmission.py')]
+        if len(sys.argv) > 1 and sys.argv[1].lower().endswith(('.yaml', '.yml')):
+            cmd.append(os.path.abspath(sys.argv[1]))
+        subprocess.run(cmd, check=True)
+        result = load_workspace()
+        if not has_transmissions(result):
+            sys.exit('Transmission calculation produced no transmission column. Check Panel 5 '
+                     'or disable Apply Transmission for uncorrected integration.')
 else:
-    if apply_transmission:
-        print("ℹ️ No existing results file found. Transmission is requested; scheduling transmission calculation first.")
-        should_run_transmission = True
-    else:
-        # Transmission is not requested, and results do not exist. Create list structure directly.
-        print("ℹ️ No existing results file found and Transmission is disabled. Building empty structure directly via index listing.")
-        result = {
-            'transmission': {},
-            'overview': {},
-            'integration': {
-                'pixel_range_azim': ext_cfg['analysis_flags']['pixel_range_azim'],
-                'integration_points': ext_cfg['analysis_flags'].get('integration_points', 120),
-                'sectors_nr': ext_cfg['analysis_flags']['sectors_nr']
-            }
-        }
-        print("Step 0: Indexing files to guarantee the correct results structure...")
-        class_files = org.list_files(configuration, result)
-        if class_files:
-            # Save this structural foundation to disk so next steps can safely access it
-            save_results(analysis_folder, result)
-            print(f"📂 Saved initial workspace listing structure to: {analysis_folder}")
-        else:
-            print("❌ ERROR: No valid HDF5 files found in the raw data directory.")
-            sys.exit(1)
+    # Index scattering files directly, even after an earlier listing or transmission run.
+    # Keep previous corrections available for a later corrected run on the same scans.
+    print('Apply Transmission is off. Indexing raw scans without transmission correction.')
+    overview = result.setdefault('overview', {})
+    previous = overview.get('all_files', {})
+    current = org.list_files(configuration, result, persist=False)
+    if not current.get('name_hdf'):
+        sys.exit('No included HDF files found for radial integration.')
+    if ('transmission' in previous and all(current.get(k) == previous.get(k)
+            for k in ('name_hdf', 'sample_name', 'detx_m', 'wl_A'))):
+        current['transmission'] = previous['transmission']
 
-
-# ==========================================================
-# %% Pre-requisite: Automatically run the Transmission script
-# ==========================================================
-if should_run_transmission:
-    current_script_dir = os.path.dirname(os.path.abspath(__file__))
-    transmission_script = os.path.join(current_script_dir, "caller_transmission.py")
-
-    if os.path.exists(transmission_script):
-        print("\n🚀 [AUTOMATION] Running Transmission pipeline before Radial Integration...")
-        try:
-            # Build command and pass the .yaml config argument forward if it was provided
-            cmd = [sys.executable, transmission_script]
-            if len(sys.argv) > 1 and sys.argv[1].endswith('.yaml'):
-                cmd.append(os.path.abspath(sys.argv[1]))
-
-            # check=True will halt execution here if caller_transmission crashes
-            subprocess.run(cmd, check=True)
-            print("✅ [AUTOMATION] Transmission completed successfully. Continuing to integration.\n")
-
-            # Now load the newly created result.npy file containing the calculated transmissions
-            if os.path.exists(result_file):
-                print(f"📦 Loading newly calculated results (with transmissions) from: {result_file}")
-                with open(result_file, 'rb') as f:
-                    result = pickle.load(f)
-            else:
-                print(f"❌ [CRITICAL ERROR] Transmission ran successfully, but '{result_file}' was not found!")
-                sys.exit(1)
-        except subprocess.CalledProcessError as e:
-            print(f"❌ [CRITICAL ERROR] Transmission run failed (Exit Code: {e.returncode}). Radial Integration aborted.")
-            sys.exit(1)
-    else:
-        print(f"⚠️ [WARNING] '{transmission_script}' not found. Falling back to existing cached results if possible.")
-        if result is None:
-            print("❌ [CRITICAL ERROR] No results exist and transmission script is missing. Exiting.")
-            sys.exit(1)
-else:
-    if apply_transmission:
-        print("\nℹ️ [INFO] Transmission data already exists. Skipping automated transmission calculation.")
-    else:
-        print("\nℹ️ [INFO] 'Apply Transmission' is disabled. Skipping Transmission calculation pipeline.")
-
-
-# ==========================================
 # STEP 4: EXECUTION PIPELINE
 # ==========================================
 ctrl = ext_cfg.get('pipeline_control', {})
@@ -188,7 +135,7 @@ ctrl = ext_cfg.get('pipeline_control', {})
 # earlier run or transmission calculation.
 result.setdefault('integration',{}).update(
     integration_points=integration_options['integration_points'],
-    pixel_range_azim=ext_cfg['analysis_flags'].get('pixel_range_azim','10:50'),
+    pixel_range_azim=integration_options['pixel_range_azim'],
     sectors_nr=integration_options['sectors_nr'],
     integration_spacing=integration_options['integration_spacing'])
 iteration = 1

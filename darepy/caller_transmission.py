@@ -52,6 +52,9 @@ def run_transmission(configuration, class_files, result, ctrl):
 if __name__ == "__main__":
     # --- STEP 1: LOAD CONFIGURATIONS ---
     ext_cfg = load_config()
+    if not ext_cfg.get('pipeline_control', {}).get('run_transmission', True):
+        print('Transmission calculation disabled. Saved results unchanged.')
+        sys.exit(0)
     INSTRUMENT_REGISTRY = load_instrument_registry()
     selected_inst = ext_cfg['instrument_setup']['which_instrument']
     sample_environment = ext_cfg.get('sample_environment', {})
