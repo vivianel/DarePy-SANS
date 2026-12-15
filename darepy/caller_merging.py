@@ -165,7 +165,8 @@ if m_set.get('run_step_2_merging', True):
     pp.merging_data(path_dir_an, merged_files, skip_start, skip_end,
                     common_q_export=bool(m_set.get('common_q_export', True)),
                     correct_detector_background=bool(m_set.get('correct_detector_background', True)),
-                    automatic_overlap=automatic_overlap)
+                    automatic_overlap=automatic_overlap,
+                    save_figures=bool(m_set.get('save_merged_figures', False)))
 else:
     print(f"\n[SKIP] Step 2: Raw merging disabled.")
 # ==========================================

@@ -241,7 +241,8 @@ def merging_data(
         slope_passes=2,
         common_q_export=False,
         correct_detector_background=True,
-        automatic_overlap=False
+        automatic_overlap=False,
+        save_figures=False
     ):
     """
     Stitch scattering data from different detector distances.
@@ -293,6 +294,10 @@ def merging_data(
         Select fit ranges and transitions from the complete measured curves,
         ignoring manual skips. GUI/CLI callers enable this by default. False
         preserves the historical direct-call behavior.
+
+    save_figures : bool
+        Also save batch JPEG plots. Numerical merged data and embedded audits
+        are always saved; the GUI can display these files without JPEGs.
     """
 
     import os
@@ -309,7 +314,8 @@ def merging_data(
     path_merged_fig = os.path.join(path_merged, 'figures/')
     path_merged_txt = os.path.join(path_merged, 'data_merged/')
 
-    os.makedirs(path_merged_fig, exist_ok=True)
+    if save_figures:
+        os.makedirs(path_merged_fig, exist_ok=True)
     os.makedirs(path_merged_txt, exist_ok=True)
 
 
@@ -317,6 +323,7 @@ def merging_data(
     # Loop over samples
     # ================================================================
     from darepy.codes.merging_q_grid import grid_signature, common_measured_exports
+    from darepy.codes.merged_results import merge_audit
     from darepy.codes.merging_checks import trim_measured_curve
     from darepy.codes.detector_background import fit_detector_background, apply_detector_background
     import json
@@ -427,6 +434,7 @@ def merging_data(
 
 
         background_records = []
+        scaling_records = []
 
         # ============================================================
         # STEP 2
@@ -478,6 +486,12 @@ def merging_data(
                                   uncertainty='fit parameter covariance propagated; correlated across q bins')
                     record['parameter_covariance_A_B'] = fit['covariance'].tolist()
                     background_records.append(record)
+                    scaling_records.append(dict(reference_m=float(prev['det']), detector_m=float(curr['det']),
+                                                scan=curr['scan'], frame=curr['frame'],
+                                                reference_scan=prev['scan'], reference_frame=prev['frame'],
+                                                status='applied', method='robust affine overlap',
+                                                scale=float(fit['scale']), offset=float(fit['offset']),
+                                                qmin=float(fit['qmin']), qmax=float(fit['qmax'])))
                     print(f"  Det {curr['det']} scan {curr['scan']}: subtract detector background "
                           f"{fit['offset']:.6g} +/- {fit['offset_error']:.3g}; "
                           f"scale={fit['scale']:.6g} +/- {fit['scale_error']:.3g}; "
@@ -498,6 +512,11 @@ def merging_data(
             )
 
             scaling = 1.0
+            scaling_record = dict(reference_m=float(prev['det']), detector_m=float(curr['det']),
+                                  scan=curr['scan'], frame=curr['frame'],
+                                  reference_scan=prev['scan'], reference_frame=prev['frame'],
+                                  status='unscaled', method='median ratio on logarithmic overlap grid',
+                                  scale=1., qmin=None, qmax=None, reason='No measured overlap.')
 
 
             if qmax > qmin:
@@ -544,6 +563,9 @@ def merging_data(
                     )
 
                     scaling = np.median(ratios)
+                    scaling_record.update(status='applied', scale=float(scaling),
+                                          qmin=float(interp_q[valid].min()), qmax=float(interp_q[valid].max()),
+                                          fitting_points=int(valid.sum()), reason=None)
 
                     curr['I'] *= scaling
                     curr['e'] *= scaling
@@ -555,6 +577,7 @@ def merging_data(
                     )
 
                 else:
+                    scaling_record['reason'] = 'Insufficient valid overlap points.'
 
                     print(
                         f"  [WARNING] Not enough valid points "
@@ -568,6 +591,8 @@ def merging_data(
                     f"  [WARNING] No overlap for scaling "
                     f"{curr['det']} -> {prev['det']}"
                 )
+
+            scaling_records.append(scaling_record)
 
 
         # ============================================================
@@ -606,6 +631,7 @@ def merging_data(
 
 
         exports.append(dict(sample=keys, grid=grid_signature(merged_files[keys]), background_records=background_records,
+                            scaling_records=scaling_records,
                             sources=[f"{segment['det']}m scan {segment['scan']} frame {segment['frame']}" for segment in segments if segment['scan'] is not None],
                             reference=reference_distance,
                             data=np.column_stack((q_final, I_final, e_final, dq_final))))
@@ -628,6 +654,8 @@ def merging_data(
         header = (
             'q (A-1), I (1/cm), error, dq(A-1)\n'
             f'Overlap scaling reference: shortest usable detector distance = {reference_distance} m'
+            + '\nMerge audit: ' + json.dumps(merge_audit(
+                merged_files[keys], export, skip_start, skip_end, automatic_overlap), sort_keys=True)
             + ('\nSelected inputs: ' + '; '.join(export['sources']) if export['sources'] else '')
             + ('\n' + export['grid_note'] if 'grid_note' in export else '')
             + ('\nAutomatic overlap selection: ' + json.dumps(export['automatic_selection'], sort_keys=True)
@@ -658,6 +686,9 @@ def merging_data(
         # ============================================================
         # Save merged plot
         # ============================================================
+
+        if not save_figures:
+            continue
 
         plt.figure(figsize=(8, 6))
 

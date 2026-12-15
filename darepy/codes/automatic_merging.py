@@ -96,7 +96,7 @@ def automatic_merge(sample, correct_background=True):
     # Export ranges are distinct from fit ranges: all available measurements
     # remain available for the next pair's calibration.
     bounds = {d: [float(curves[d][0, 0]), float(curves[d][-1, 0])] for d in order}
-    corrections, choices = [], []
+    corrections, choices, scaling_records = [], [], []
     print('  Automatic overlap selection: manual skip counts are ignored.')
     print(f'  Reference: shortest detector distance = {order[0]:g} m')
     for short, long in zip(order, order[1:]):
@@ -104,6 +104,8 @@ def automatic_merge(sample, correct_background=True):
         if min(ref[-1,0], raw[-1,0]) <= max(ref[0,0], raw[0,0]):
             print(f'  [WARNING] No measured overlap: {short:g} -> {long:g} m; retained without rescaling.')
             choices.append(dict(reference_m=short, detector_m=long, status='no overlap; unscaled'))
+            scaling_records.append(dict(reference_m=short, detector_m=long, status='unscaled',
+                                        method='none', scale=1., qmin=None, qmax=None, reason='No measured overlap.'))
             continue
         fit, reason = _overlap_fit(ref, raw) if correct_background else (None, 'background correction disabled')
         if fit is not None:
@@ -132,6 +134,19 @@ def automatic_merge(sample, correct_background=True):
             print(f'  [WARNING] {long:g} m: background fit rejected: no verified transition.')
         if fit is not None:
             corrections.append(record)
+            scaling_records.append(dict(reference_m=short, detector_m=long, status='applied',
+                                        method='robust affine overlap', scale=float(fit['scale']),
+                                        offset=float(fit['offset']), qmin=float(fit['qmin']), qmax=float(fit['qmax'])))
+        else:
+            use = ((ref[:,0] >= raw[0,0]) & (ref[:,0] <= raw[-1,0]) & (ref[:,1] > 0))
+            fit_q = ref[use, 0]
+            fit_q = fit_q[np.interp(fit_q, raw[:,0], raw[:,1]) > 0]
+            scaling_records.append(dict(reference_m=short, detector_m=long,
+                                        status='unscaled' if scaling_reason else 'applied',
+                                        method='median ratio on independent reference bins', scale=float(scale),
+                                        qmin=float(fit_q.min()) if not scaling_reason and len(fit_q) else None,
+                                        qmax=float(fit_q.max()) if not scaling_reason and len(fit_q) else None,
+                                        reference_points=int(len(fit_q)), reason=scaling_reason))
         curves[long] = corrected
         choice = dict(reference_m=short, detector_m=long, switch_q=switch,
                       background_status='applied' if fit is not None else 'not applied',
@@ -155,7 +170,10 @@ def automatic_merge(sample, correct_background=True):
                            qmin=float(data[kept,0].min()) if kept.any() else None,
                            qmax=float(data[kept,0].max()) if kept.any() else None,
                            excluded_low=int((data[:,0]<lo).sum()), excluded_high=int((data[:,0]>hi).sum())))
-    return dict(data=combine_repeated_q(np.concatenate(arrays)), background_records=corrections,
+    for record in scaling_records:
+        record.update(scans=groups[record['detector_m']]['scans'], frames=groups[record['detector_m']]['frames'],
+                      reference_scans=groups[record['reference_m']]['scans'], reference_frames=groups[record['reference_m']]['frames'])
+    return dict(data=combine_repeated_q(np.concatenate(arrays)), background_records=corrections, scaling_records=scaling_records,
                 automatic_selection=dict(manual_skips_used=False, transitions=choices, ranges=ranges),
                 reference=order[0],
                 sources=[f'{distance:g}m scans {groups[distance]["scans"]} frames {groups[distance]["frames"]}' for distance in order])

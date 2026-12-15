@@ -75,7 +75,9 @@ detector_geometry:
 analysis_flags:
   add_id: ''
   save_plot_radial: false
+  save_integration_review_data: true # Compressed numerical snapshot for on-demand Check integration panels
   integration_points: 100
+  integration_spacing: linear # Geometry-fixed linear or logarithmic q bins, shared across samples
   add_plot_azimuthal: false
   save_data_azimuthal: false
   sectors_nr: 2
@@ -89,6 +91,7 @@ merging_settings:
   skip_start: {}
   skip_end: {}
   run_step_2_merging: false
+  save_merged_figures: false # Optional batch JPEGs; merged curves can be viewed directly in the GUI
   common_q_export: true
   correct_detector_background: true # Positive constant offset fit on flatter longer-distance overlaps
   automatic_overlap: true # Select fit ranges/transitions from full curves; ignore manual skip counts

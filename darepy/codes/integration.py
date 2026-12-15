@@ -227,6 +227,10 @@ def integrate(config, result, det_str, path_rad_int, path_det):
             f_azim = make_file_name(path_rad_int, 'azim_integ', 'dat', sample_name, det_str, scanNr, ff)
             data_azimuth = azimuthal_integ(config, result, img, f_azim, det_str, ii, img1_variance=var)
 
+            if config['analysis'].get('save_integration_review_data',True) and Path(f_rad).is_file():
+                from darepy.codes.integration_check import save_review_data
+                save_review_data(f_rad,config,result,img,var,data_azimuth)
+
             if config['analysis'].get('save_2d_patterns', 0) == 1:
                 format_2d = config['analysis'].get('save_format_2d', 'array_2d')
                 
@@ -262,7 +266,7 @@ def integrate(config, result, det_str, path_rad_int, path_det):
                     np.savetxt(f_pat, img, delimiter=',')
                     np.savetxt(f_var, var, delimiter=',')
 
-            if config['analysis'].get('save_plot_radial', 0) == 1:
+            if config['analysis'].get('save_plot_radial', 0) == 1 or config['analysis'].get('add_plot_azimuthal', 0) == 1:
                 plot_integ.plot_integ_radial(config, result, scanNr, ff, img, data_azimuth)
 
             if config['analysis'].get('add_plot_azimuthal', 0) == 1:
@@ -349,54 +353,9 @@ def radial_integ(config, result, img1, file_name, det_str, ii, img1_variance=Non
     error_model = "azimuthal" if img1_variance is None else None
 
     try:
-        from pyFAI.units import eq_q, register_radial_unit
-
-        # 1. Register the exact string you want to use
-        # We scale eq_q (which is in nm^-1) by 10 to get Å^-1, then apply arcsinh
-        # 1. Register the custom unit directly in Å^-1
-        # Since eq_q is in nm^-1, we multiply by 0.1 to convert it to Å^-1
-        register_radial_unit(
-            "arcsinh(q.A)_Numpy",
-            scale=1.0,
-            label=r"arcsinh($q \cdot \text{\AA}^{-1}$)",
-            equation=lambda x, y, z, wavelength: np.arcsinh(0.1 * eq_q(x, y, z, wavelength))
-        )
-
-        # 2. Get the physical bounds of the detector in Å^-1
-        q_array_A = ai.qArray(shape = img1.shape) / 10.0  # Convert detector's nm^-1 to Å^-1
-
-        # Keep the q-bin boundaries fixed for this detector geometry. The
-        # intensity-dependent mask still selects contributing pixels, but must
-        # not move the bin centres between samples or exposures.
-        active_pixels = q_array_A[permanent_mask != 1]
-        q_min_phys = active_pixels.min()
-        q_max_phys = active_pixels.max()
-
-        # 3. Convert physical limits to arcsinh space (direct 1:1 mapping)
-        radial_range_arcsinh = (
-            np.arcsinh(q_min_phys),
-            np.arcsinh(q_max_phys)
-        )
-
-        # 4. Integrate using the corrected unit and range
-        q_arcsinh, I, sigma = ai.integrate1d(
-            img1,
-            npt=integration_points,
-            correctSolidAngle=True,
-            variance=img1_variance,
-            mask=mask,
-            unit="arcsinh(q.A)_Numpy",
-            safe=True,
-            method="splitpixel",
-            radial_range=radial_range_arcsinh,
-            error_model=error_model,
-            flat=None,
-            dark=None
-        )
-
-        # 5. Revert the grid back to standard q (Å^-1)
-        # Because our custom unit was purely arcsinh(q_A), we just take the sinh!
-        q = np.sinh(q_arcsinh)
+        from darepy.codes.integration_math import radial
+        values=dict(config.get('analysis',{}),integration_points=integration_points)
+        q,I,sigma=radial(ai,img1,permanent_mask,values,img1_variance)
 
         # -------------------------------------------------------------
         # 2. RESOLUTION (dq) CALCULATION
@@ -417,7 +376,8 @@ def radial_integ(config, result, img1, file_name, det_str, ii, img1_variance=Non
 
         # 3. Stack and Export as 4 columns
         data_save = np.column_stack((q, I, sigma, dq))
-        header_text = 'q (A-1), absolute intensity  I (1/cm), standard deviation, dq (A-1)'
+        header_text = ('q (A-1), absolute intensity  I (1/cm), standard deviation, dq (A-1)\n'
+                       f"q sampling: {values.get('integration_spacing','linear')}; geometry-fixed bins")
 
         np.savetxt(file_name, data_save, delimiter=',', header=header_text, comments='# ')
 
@@ -442,11 +402,10 @@ def azimuthal_integ(config, result, img1, file_name, det_str, ii, img1_variance=
     error_model = "azimuthal" if img1_variance is None else None
 
     try:
-        I_all, q_all_sectors, angles_all, sigma_all = ai.integrate2d_ng(
-            img1, integration_points, npt_azim=sectors_nr, correctSolidAngle=True,
-            variance=img1_variance, mask=mask, method=('full', 'csr', 'cython'),
-            unit='q_A^-1', safe=True, error_model=error_model, flat=None, dark=None
-        )
+        from darepy.codes.integration_math import sectors,azimuthal_profiles
+        values=dict(config['analysis'],integration_points=integration_points,
+                    pixel_range_azim=result['integration'].get('pixel_range_azim','10:50'))
+        I_all,q_all_sectors,angles_all,sigma_all=sectors(ai,img1,permanent_mask,values,img1_variance)
 
         if q_all_sectors is not None:
             # EXTRACT PHYSICS PARAMETERS FOR RESOLUTION
@@ -496,7 +455,7 @@ def azimuthal_integ(config, result, img1, file_name, det_str, ii, img1_variance=
                     hdr_iq = f"q(A-1), I(cm-1), err, dq(A-1) | Sector Angle: {chi_center:.1f} deg"
 
                     # Safely construct the filename so it never overwrites itself
-                    new_filename = base_name.replace('azim_integ', f'sector_Iq_chi{chi_center:.0f}')
+                    new_filename = base_name.replace('azim_integ', f'sector_Iq_chi{chi_center:.6g}')
                     file_name_iq = os.path.join(base_dir, new_filename)
 
                     np.savetxt(file_name_iq, export_data_iq, delimiter=',', header=hdr_iq, comments='# ')
@@ -506,27 +465,13 @@ def azimuthal_integ(config, result, img1, file_name, det_str, ii, img1_variance=
                 # ==============================================================
                 # 3. EXTRACT AZIMUTHAL PROFILES I(chi) vs chi
                 # ==============================================================
-                raw_ranges = result['integration'].get('pixel_range_azim')
-                ranges_to_save = parse_pixel_ranges(raw_ranges)
-
-                if not ranges_to_save:
-                    ranges_to_save = [[0, len(q)]]
-
-                for i, q_bnds in enumerate(ranges_to_save):
-                    start_idx = max(0, min(q_bnds[0], len(q) - 1))
-                    end_idx = max(1, min(q_bnds[1], len(q)))
-
-                    if start_idx >= end_idx:
-                        continue
-
-                    q_range = range(start_idx, end_idx)
-                    I_select = I[q_range, :]
-                    I_sum = np.nansum(I_select, axis=0)
-
-                    export_data_ichi = np.column_stack((range_angle_midpoints, I_sum))
-                    hdr_ichi = f"Chi_deg, I_Sum_q{q_bnds[0]}-{q_bnds[1]}"
-
-                    new_ichi_filename = base_name.replace('azim_integ', f'azim_profile_q{q_bnds[0]}-{q_bnds[1]}')
+                profiles=azimuthal_profiles(ai,img1,permanent_mask,values,
+                    (result['integration']['beam_center_x'],result['integration']['beam_center_y']),img1_variance)
+                for profile in profiles:
+                    export_data_ichi=np.column_stack((profile['angles'],profile['intensity'],profile['error']))
+                    low,high=profile['pixel_min'],profile['pixel_max']
+                    hdr_ichi=f'Chi_deg, mean intensity, error | detector pixel radius {low:g}:{high:g}'
+                    new_ichi_filename = base_name.replace('azim_integ', f'azim_profile_pixels{low:g}-{high:g}')
                     file_name_ichi = os.path.join(base_dir, new_ichi_filename)
 
                     np.savetxt(file_name_ichi, export_data_ichi, delimiter=',', header=hdr_ichi, comments='# ')

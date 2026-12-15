@@ -32,18 +32,11 @@ def generate_beamstop_mask(config, result, det):
     # --- 1. MASK LOGIC ---
     beamstopper_coordinates = config['analysis']['beamstopper_coordinates']
 
-    if det_float_key in beamstopper_coordinates:
-        bs_all = beamstopper_coordinates[det_float_key]
-        try:
-            for jj in range(len(bs_all)):
-                bs_select = 'bs' + str(jj)
-                if bs_select in bs_all:
-                    y_n, y_p, x_n, x_p = bs_all[bs_select]
-                    mask[y_n:y_p, x_n:x_p] = 1
-        except:
-            if len(bs_all) == 4:
-                y_n, y_p, x_n, x_p = bs_all
-                mask[y_n:y_p, x_n:x_p] = 1
+    from mask_geometry import region_mask
+    for distance, regions in beamstopper_coordinates.items():
+        if float(distance) == det_float_key:
+            mask |= region_mask(mask.shape, regions).astype(int)
+            break
 
     # Edge masking (straight borders)
     lines = 2

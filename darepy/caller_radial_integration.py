@@ -33,6 +33,8 @@ import prepare_input as org
 import integration as ri
 
 ext_cfg = load_config()
+from darepy.codes.integration_math import settings as integration_settings
+integration_options=integration_settings(ext_cfg.get('analysis_flags',{}))
 INSTRUMENT_REGISTRY = load_instrument_registry()
 sample_environment = ext_cfg.get('sample_environment', {})
 selected_inst = ext_cfg['instrument_setup']['which_instrument']
@@ -62,21 +64,19 @@ configuration = {
         'force_reintegrate': ext_cfg['pipeline_control']['force_reintegrate'],
         'add_plot_azimuthal': ext_cfg['analysis_flags']['add_plot_azimuthal'],
         'save_plot_radial': ext_cfg['analysis_flags']['save_plot_radial'],
+        'save_integration_review_data': ext_cfg['analysis_flags'].get('save_integration_review_data',True),
         'save_data_azimuthal': ext_cfg['analysis_flags']['save_data_azimuthal'],
         'save_2d_patterns': ext_cfg['analysis_flags']['save_2d_patterns'],
-        'save_format_2d': ext_cfg['analysis_flags']['save_format_2d'],
-        'sectors_nr': ext_cfg['analysis_flags']['sectors_nr'],
+        'save_format_2d': integration_options['save_format_2d'],
+        'sectors_nr': integration_options['sectors_nr'],
+        'integration_spacing': integration_options['integration_spacing'],
         'beam_center_guess': {
             # Beam centers MUST be floats for sub-pixel accuracy in pyFAI
             k: [float(x) for x in str(v).split(',')] if isinstance(v, str) else v
             for k, v in ext_cfg['detector_geometry']['beam_center_guess'].items()
         },
-        'beamstopper_coordinates': {
-            # Mask coordinates MUST be integers for numpy array slicing
-            k: {sk: ([int(float(x)) for x in str(sv).split(',')] if isinstance(sv, str) else [int(x) for x in sv])
-                for sk, sv in (v.items() if isinstance(v, dict) else [('default', v)])}
-            for k, v in ext_cfg['detector_geometry']['beamstopper_coordinates'].items()
-        },
+        # Shared region builder supports legacy boxes and explicit shape records.
+        'beamstopper_coordinates': ext_cfg['detector_geometry']['beamstopper_coordinates'],
         'transmission_coordinates': ext_cfg['detector_geometry'].get('transmission_coordinates', {}),
         'target_detector_distances': ext_cfg['pipeline_control']['target_detector_distances']
     }
@@ -184,6 +184,13 @@ else:
 # STEP 4: EXECUTION PIPELINE
 # ==========================================
 ctrl = ext_cfg.get('pipeline_control', {})
+# Always use current settings, including when result.npy was created by an
+# earlier run or transmission calculation.
+result.setdefault('integration',{}).update(
+    integration_points=integration_options['integration_points'],
+    pixel_range_azim=ext_cfg['analysis_flags'].get('pixel_range_azim','10:50'),
+    sectors_nr=integration_options['sectors_nr'],
+    integration_spacing=integration_options['integration_spacing'])
 iteration = 1
 
 while True:

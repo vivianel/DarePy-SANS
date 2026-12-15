@@ -227,6 +227,8 @@ analysis_flags:
     Detailed integration settings.
   save_plot_radial: false      # Export I(q) plots as PNG
   integration_points: 100     # Number of bins in q-space
+  integration_spacing: linear # linear or logarithmic; geometry-fixed q grid shared across samples
+  save_integration_review_data: true # One compressed numeric snapshot per scan/frame; no generated figure
   add_plot_azimuthal: false  # Export I(phi) plots
   save_data_azimuthal: false  # Export I(phi) as text
   sectors_nr: 2               # Number of 'pizza slices' for azimuthal integration
@@ -253,6 +255,7 @@ merging_settings:
     1.9: 0
   
   run_step_2_merging: false       # Merge overlapping regions
+  save_merged_figures: false     # Optional batch JPEGs; inspect saved merged data in the GUI
   correct_detector_background: true # Fit a positive offset on flatter longer-distance overlaps
   automatic_overlap: true # Select overlap and clipping from data, ignoring manual skips
 

@@ -174,10 +174,16 @@ def plot_integ_radial(config, result, ScanNr, Frame, img_2D, data_azimuth):
         axs5.set_title('Azimuthal Anisotropy (Overlaid)')
 
         cmaps = ['plasma', 'viridis', 'inferno', 'cividis', 'magma']
+        from darepy.codes.integration_math import azimuthal_profiles,pixel_ranges
+        profile_settings=dict(config['analysis'],integration_points=integration_points,pixel_range_azim=raw_ranges)
+        ring_profiles=azimuthal_profiles(ai,img_2D,mask,profile_settings,(bc_x,bc_y))
+        ranges_to_plot=pixel_ranges(raw_ranges)
 
         for i, q_bnds in enumerate(ranges_to_plot):
-            start_idx = max(0, q_bnds[0])
-            end_idx = min(len(q_a), q_bnds[1])
+            radii=np.asarray(q_bnds)*ai.pixel1
+            q_limits=4*np.pi/(ai.wavelength*1e10)*np.sin(.5*np.arctan(radii/ai.dist))
+            start_idx=int(np.searchsorted(q_a,q_limits[0]))
+            end_idx=int(np.searchsorted(q_a,q_limits[1]))
             pixel_range_azim = range(start_idx, end_idx)
 
             if len(pixel_range_azim) > 0:
@@ -196,10 +202,7 @@ def plot_integ_radial(config, result, ScanNr, Frame, img_2D, data_azimuth):
 
                 # Plot Panel 5 (Azimuthal Sum)
                 range_angle_midpoints = [(npt_azim[rr] + npt_azim[rr+1]) / 2 for rr in range(sectors_nr)]
-                sum_point = []
-                for ii in range(I_select.shape[1]):
-                    valid_vals = I_select[:, ii][~np.isnan(I_select[:, ii])]
-                    sum_point.append(np.mean(valid_vals) if valid_vals.size > 0 else np.nan)
+                sum_point=ring_profiles[i]['intensity']
 
                 valid_fit_indices = ~np.isnan(sum_point)
                 if np.any(valid_fit_indices):

@@ -80,6 +80,26 @@ python darepy/caller_merging.py $cfg --background-only
 Globally excluded scans cannot be re-enabled by the merging table. Use
 `caller_listing --include-scans` to remove the global exclusion first.
 
+The merging tab has separate **Measurements** and **Merged results** views.
+After a successful merge, **Merged results** lists the saved `*_merged.dat`
+files for interactive plotting, with pan/zoom and optional saving of just the
+displayed figure. **Save all merged figures during step 2** controls batch JPEG
+output; it is off by default (`merging_settings.save_merged_figures: false`).
+The same option is available without the GUI:
+
+```powershell
+python darepy/caller_merging.py $cfg --merging-only --set "merging_settings.save_merged_figures=true"
+```
+
+Each new merged file includes a `Merge audit` header containing the original
+input scans/frames, skipped point numbers (1-based input rows), q values and
+reasons, scaling factors, actual fitting q regions and background offsets.
+These are displayed in **Skipped points** / **Scaling regions**; fit regions
+are shaded on the curve. The report describes the saved run, independently of
+later configuration changes. No extra report files or preview images are
+generated. Existing older merged files can still be viewed, but need merging
+again to gain the complete audit. Original input files are unchanged.
+
 With `merging_settings.common_q_export` enabled, matching input grids use the
 union of their measured q positions. Longer curves retain their full range;
 shorter exports contain explicit `NaN` intensity/error/resolution gaps. These
@@ -87,7 +107,7 @@ are missing measurements, not interpolated or extrapolated intensities. Use
 finite values present in both curves when subtracting them. Exact repeated q
 measurements are combined with propagated uncertainties.
 
-Tab 7 gives a nonblocking notice when neighbouring detector distances have no
+Tab 8 gives a nonblocking notice when neighbouring detector distances have no
 common measured q region. With automatic overlap selection off, the notice
 uses manual clipping. Merged headers record the selected scans and frames.
 
@@ -142,14 +162,121 @@ refreshes the review table without generating batch preview figures. Both caller
 provide `--help`. If `analysis_flags.add_id` is set, outputs use
 `analysis_<add_id>` instead of `analysis`.
 
+### Flexible masks and beam centre
+
+Tab 4 keeps the two-stage beamstop / semitransparent transmission selection.
+The shape palette offers the original four-corner box, draggable rectangles,
+circles, ellipses, polygons and freehand regions. Select **Navigate** for toolbar
+pan/zoom. **Add mask** (`m`) combines regions; **Undo last** (`Ctrl+Z`) removes
+the last committed region; **Reset current** (`r`) discards the pending region.
+**Finish** (`Enter`) advances to transmission selection, if enabled, then shows
+the current/proposed configuration before saving. Closing the selection window
+cancels without changing the configuration.
+
+Beam centring retains the manual draggable/resizable circle. **Ring points**
+fits a circle to three or more points around the same ring. **Centroid** modes
+use raw counts inside a box, ellipse, polygon or freehand region containing the
+direct beam. They remove the region's median background before calculating the
+intensity-weighted centre; use ring fitting for scattering rings. Click
+**Calculate centre** to preview, refine by dragging or arrow keys (1 pixel;
+Shift+arrow 0.1 pixel), then **Accept** to review and save.
+
+Both callers also run directly with an experiment YAML path. Existing rectangle
+coordinates remain supported. New shape records are stored in
+`detector_geometry.beamstopper_coordinates` / `transmission_coordinates`; the
+reduction uses the actual selected pixels, not a bounding box. For example:
+
+```yaml
+beamstopper_coordinates:
+  1.9:
+    bs0: [115, 140, 120, 145]  # ymin, ymax, xmin, xmax (upper bounds excluded)
+    bs1: {shape: circle, center: [130.5, 128.0], radius: 8.0}
+    bs2: {shape: polygon, vertices: [[20, 30], [35, 30], [28, 45]]}
+```
+
+Shape centres and vertices are `[x, y]` pixel coordinates, with integer values
+at pixel centres. Ellipses use `center`, `radii: [rx, ry]` and optional `angle`
+in degrees. Multiple named mask regions are combined; fixed detector-edge masks
+remain in effect.
+
+Both selection windows have live **Linear / Log**, **Min / Max** and **Auto
+limits** controls. Limits are in raw counts in both modes. Edit a limit and
+press Enter to update the contrast without finishing the selection. **Auto
+limits** uses the 1st and 99.5th percentiles of valid pixels in the current zoomed
+view (positive pixels for log). These display adjustments preserve masks,
+pending regions and fitted centres, and carry through to the next masking
+stage. They apply to the open session; the GUI's display settings remain the
+starting defaults for a new session.
+
+### Interactive integration settings
+
+The former Analysis Flags subtab is now Integration preview. Select or type a
+scan number, choose its zero-based frame and Radial, Azimuthal or Both, then
+click Preview scan. The preview runs away from the GUI thread and shows the
+masked detector with selected annuli/sectors, radial I(q), sector I(q) curves
+and azimuthal profiles. It reads raw counts using the current geometry, mask
+and wavelength; it does not apply full reduction/calibration corrections or
+write caches, integration files or figures. The plot toolbar supports zoom,
+pan and saving an individual displayed figure if requested.
+
+Tune `analysis_flags.integration_points`, `integration_spacing` (`linear` or
+`logarithmic`), `sectors_nr` and `pixel_range_azim` (for example `10:30, 40:60`).
+Use Save settings to retain the choices in the experiment YAML. Bin boundaries
+depend on geometry and the permanent mask, not signal strength or exposure,
+so matching detector geometries use the same q positions. Preview and full
+reduction share the integration calculations. Current settings are refreshed
+on every reduction invocation, even when a cached result file already exists.
+Changing spacing/bin count requires reintegrating existing scans before merging
+them with newly integrated data; use the pipeline's force-reintegration option.
+
+Pixel ranges now mean detector-pixel radii from the beam centre, not indices
+into the q-bin array. Azimuthal profiles pool each original pixel once within
+its annulus and fixed 0–360° sector. Their mean values and propagated
+uncertainties therefore do not depend on radial bin count. Sector I(q) and
+annular I(azimuth) exports use these same definitions.
+
+Corrected 2D-data export remains optional, with `nist_ascii` (Qx,Qy,I,dI) and
+`array_2d` (intensity and variance grids) formats. Figure-saving flags have
+moved to Step 7, Check integration. Preview figures are generated only
+on request. The `add_id` field is no longer shown in the integration controls;
+existing YAML values remain available for compatibility with analysis paths.
+
+### Check saved integrations before merging
+
+Step 7, Check integration, sits between radial integration (Step 6) and merging
+(Step 8). It replaces the Figure output subtab. The sample tree shows available
+detector distances, scans, frames and numerical/figure availability. Selecting a
+sample overlays its radial curves; expanding it lets you inspect a single
+measurement. Choose Radial (the four-panel detector/radial/cake layout) or
+Radial + azimuthal (six panels including sector curves and annular profiles).
+The plots read saved numbers only; no raw-data reduction runs during review.
+Use the toolbar to zoom, pan or save just the displayed figure.
+
+`analysis_flags.save_integration_review_data` defaults to true. During future
+reductions it writes one compressed `review_data_*.npz` file per scan/frame,
+containing the corrected detector image, mask, q axes, sector cake and annular
+profiles needed for on-demand figures. It does not generate a figure. Older
+NIST 2D, array 2D and azimuthal exports are also read. When numerical data were
+not saved, their panels are explicitly unavailable: they cannot be reconstructed
+from radial I(q) alone. Enable review saving and reintegrate once for full panels,
+or use Show existing saved figure when an older rendered image is available.
+
+The save-radial and save-radial-plus-azimuthal figure checkboxes now live here.
+They retain the same YAML fields (`save_plot_radial`, `add_plot_azimuthal`) and
+work without the GUI. Leave them off for interactive review without batch images;
+enable either for four-/six-panel figures during reduction. Checking the
+azimuthal option also enables figure generation when the radial-only flag is off.
+Merger inclusion/exclusion decisions remain in Step 8. Background subtraction
+is now Step 9.
+
 ### Reviewed solvent subtraction
 
-In Tab 8, adjust the Step 3 table and then use the blue Run selected solvent
+In Tab 9, adjust the Step 3 table and then use the blue Run selected solvent
 subtractions button directly below it. Review the Step 4 table and use
 its blue Run selected incoherent subtractions button below the table. These GUI
 actions do not require step-enable checkboxes.
 
-Tab 8 now uses a solvent subtraction table rather than fitting an automatic
+Tab 9 now uses a solvent subtraction table rather than fitting an automatic
 background scale. Refresh the merged samples, mark solvent references (for
 example D2O or H2O), then check the samples to subtract. Choose a reference and
 a fixed factor between 0 and 1 for each sample; the default is 1. The Reference

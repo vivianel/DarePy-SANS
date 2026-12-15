@@ -20,8 +20,11 @@ if root_dir not in sys.path:
     sys.path.insert(0, root_dir)
 
 from darepy.codes.merging_review_gui import MergingReview
+from darepy.codes.merged_results_gui import MergedResults
 from darepy.codes.solvent_review_gui import SolventReview
 from darepy.codes.incoherent_review_gui import IncoherentReview
+from darepy.codes.integration_review_gui import IntegrationReview
+from darepy.codes.integration_check_gui import IntegrationCheck
 from darepy.codes.config_compatibility import ensure_config_compatible
 from darepy.codes.measurement_browser import MeasurementBrowser
 from darepy.codes.metadata_html import format_exclusion_selection, parse_exclusion_selection
@@ -135,6 +138,10 @@ class DarePyGUI:
 
     def save_data(self):
         try:
+            integration_values=None
+            if hasattr(self,'integration_review'):
+                from darepy.codes.integration_math import settings
+                integration_values=settings(self.preview_configuration().get('analysis_flags',{}))
             if hasattr(self, 'measurement_view'):
                 if not self.measurement_view.valid():
                     self.log_to_console('Correct the exclusion list before saving settings.')
@@ -162,6 +169,9 @@ class DarePyGUI:
                     else:
                         target[last_key] = actual
 
+            if integration_values is not None:
+                for key in ('integration_points','sectors_nr','integration_spacing','save_format_2d'):
+                    self.config_dict['analysis_flags'][key]=integration_values[key]
             # Write the current file
             with open(self.config_file, 'w', encoding='utf-8') as f:
                 yaml.dump(self.config_dict, f)
@@ -251,6 +261,8 @@ class DarePyGUI:
             self.log_to_console(f"⚠️ Archiving warning: {e}")
 
     def refresh_ui(self):
+        if hasattr(self, 'merge_views'):
+            self._merge_results_view = self.merge_views.index('current') == 1
         if hasattr(self,'incoherent_review') and self.incoherent_review.loaded:
             self.incoherent_review.commit()
             self._incoherent_review_snapshot=(self.incoherent_review.analysis,self.incoherent_review.rows,self.incoherent_review.dirty)
@@ -276,7 +288,8 @@ class DarePyGUI:
             try:
                 self.notebook.select(main_idx)
                 self.root.update_idletasks()
-                if main_idx == 5 and hasattr(self, 'sub_nb'): self.sub_nb.select(sub_idx)
+                if self.notebook.tab(self.notebook.select(),'text')=='6. Radial Integration' and hasattr(self, 'sub_nb'):
+                    self.sub_nb.select(sub_idx)
             except: pass
 
     def create_scrollable_tab(self, notebook, text):
@@ -386,7 +399,9 @@ class DarePyGUI:
                 self.entries[config_key][path] = w
             else:
                 w = tk.Entry(f)
-                disp = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
+                # Polygon vertices need outer brackets to survive the next save.
+                nested_list = isinstance(value, list) and any(isinstance(item, (list, dict)) for item in value)
+                disp = ", ".join(map(str, value)) if isinstance(value, list) and not nested_list else str(value)
                 w.insert(0, disp)
                 w.pack(fill="x", padx=(0, 40), ipady=3)
                 self.entries[config_key][path] = w
@@ -418,8 +433,6 @@ class DarePyGUI:
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
         tk.Button(f2, text="LIST ALL MEASUREMENTS", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
                   command=lambda: self.run_script("caller_listing.py")).pack(side="left", fill="x", expand=True, padx=2)
-        tk.Button(f2, text="OPEN ALL FILES HTML", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
-                  command=self.open_measurement_html).pack(side="left", fill="x", expand=True, padx=2)
 
 
         # --- TAB 2: RENAME SAMPLES ---
@@ -440,6 +453,10 @@ class DarePyGUI:
         # Middle Layout Setup Box: Distance list loops & Semitransparent Toggle
         act_f = tk.LabelFrame(s5, text="Distance-Specific Masking & Alignment", padx=10, pady=10, bg=bg, fg="#2196F3", font=("Arial", 10, "bold"))
         act_f.pack(fill="x", padx=10, pady=5)
+
+        tk.Label(act_f, text="Masking: 4 corners, rectangle, circle, ellipse, polygon or freehand; add regions and undo.\n"
+                 "Beam centre: draggable circle, ring-point fit or direct-beam centroid within a selected region.",
+                 bg=bg, justify="left", anchor="w", wraplength=850).pack(fill="x", pady=(0, 8))
 
         add_r = tk.Frame(act_f, bg=bg)
         add_r.pack(fill="x", pady=(0, 10))
@@ -573,15 +590,36 @@ class DarePyGUI:
         self.build_config_area(s_combined, "Physics Corrections", "physics_corrections")
         #self.build_config_area(s_combined, "Pipeline Control", "pipeline_control")
 
-        sd, _ = self.create_scrollable_tab(self.sub_nb, "Analysis Flags")
-        self.build_config_area(sd, "Flags", "analysis_flags")
+        sd, _ = self.create_scrollable_tab(self.sub_nb, "Integration preview")
+        self.integration_review=IntegrationReview(sd,self.config_dict.get('analysis_flags',{}),
+            self.preview_configuration,lambda:self.config_file,self.save_data,self.log_to_console)
+        self.integration_review.pack(fill='both',expand=True,padx=10,pady=5)
+        for key,widget in self.integration_review.settings_entries.items():
+            self.entries.setdefault('analysis_flags',{})[(key,)]=widget
 
         sr, _ = self.create_scrollable_tab(self.sub_nb, "Resolution Settings")
         self.build_config_area(sr, "Resolution Geometry (dq)", "resolution_settings")
 
 
-        # --- TAB 7: MERGING CURVES ---
-        s8, f8 = self.create_scrollable_tab(self.notebook, "7. Merging Curves")
+        # --- TAB 7: CHECK SAVED INTEGRATIONS ---
+        figures,figure_footer=self.create_scrollable_tab(self.notebook,'7. Check integration')
+        tk.Button(figure_footer,text='SAVE SETTINGS',bg='#4CAF50',fg='white',font=('Arial',10,'bold'),
+                  command=self.save_data).pack(fill='x')
+        tk.Label(figures,text='Review saved integrations before merging. Figure saving is optional: '
+                 'disable the batch options for GUI review, or enable them for command-line reduction.',
+                 wraplength=1100,justify='left').pack(anchor='w',padx=10,pady=6)
+        for key,label,default in [('save_plot_radial','Save radial / detector figures during reduction',False),
+                                  ('add_plot_azimuthal','Save radial + azimuthal figures during reduction',False),
+                                  ('save_integration_review_data','Save compressed numerical review data during reduction (full panels without batch figures)',True)]:
+            value=tk.BooleanVar(master=self.root,value=self.config_dict.get('analysis_flags',{}).get(key,default))
+            tk.Checkbutton(figures,text=label,variable=value).pack(anchor='w',padx=10,pady=3)
+            self.entries['analysis_flags'][(key,)]=value
+        self.integration_check=IntegrationCheck(figures,self.merging_analysis_directory,self.merging_exclusions,self.log_to_console)
+        self.integration_check.pack(fill='both',expand=True,padx=10,pady=5)
+        self.root.after_idle(self.integration_check.refresh)
+
+        # --- TAB 8: MERGING CURVES ---
+        s8, f8 = self.create_scrollable_tab(self.notebook, "8. Merging Curves")
         tk.Button(f8, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
         tk.Button(f8, text="RUN DATA MERGING", bg="#2196F3", fg="white", font=("Arial", 10, "bold"),
@@ -625,9 +663,19 @@ class DarePyGUI:
         # ==========================================
         # STAGE 1: PLOTTING & CLIPPING
         # ==========================================
-        self.merge_review = MergingReview(top_f, self.merging_analysis_directory,
+        self.merge_views = ttk.Notebook(top_f)
+        self.merge_views.pack(fill='both', expand=True, pady=5)
+        measurement_panel, results_panel = ttk.Frame(self.merge_views), ttk.Frame(self.merge_views)
+        self.merge_views.add(measurement_panel, text='1. Measurements')
+        self.merge_views.add(results_panel, text='2. Merged results')
+        self.merge_review = MergingReview(measurement_panel, self.merging_analysis_directory,
                                          self.merging_exclusions, self.merging_skips, self.log_to_console)
         self.merge_review.pack(fill='both', expand=True, pady=5)
+        self.merged_results = MergedResults(results_panel, self.merging_analysis_directory, self.log_to_console)
+        self.merged_results.pack(fill='both', expand=True, pady=5)
+        if getattr(self, '_open_merged_results_once', False) or getattr(self, '_merge_results_view', False):
+            self.merge_views.select(results_panel)
+        self._open_merged_results_once = False
         snapshot = getattr(self, '_merge_review_snapshot', None)
         if snapshot and snapshot[0] == self.merging_analysis_directory().resolve():
             self.merge_review.analysis, self.merge_review.rows, self.merge_review.dirty = snapshot
@@ -661,13 +709,17 @@ class DarePyGUI:
         # ==========================================
         # STAGE 2: MERGING
         # ==========================================
+        save_merged_figures = tk.BooleanVar(master=self.root, value=m_data.get('save_merged_figures', False))
+        tk.Checkbutton(top_f, text='Save all merged figures during step 2 (optional)',
+                       variable=save_merged_figures, bg=bg).pack(anchor='w', pady=5)
+        self.entries['merging_settings'][('save_merged_figures',)] = save_merged_figures
         tk.Label(top_f, text="Step 2 uses the saved merging table. RUN DATA MERGING saves your current review first.",
                  bg=bg, anchor='w').pack(fill='x', pady=5)
 
         # ==========================================
         # STAGE 3: MERGED SAMPLE BACKGROUND SUBTRACTION
         # ==========================================
-        s9, f9 = self.create_scrollable_tab(self.notebook, "8. Background subtraction")
+        s9, f9 = self.create_scrollable_tab(self.notebook, "9. Background subtraction")
         tk.Button(f9, text="SAVE SETTINGS", bg="#4CAF50", fg="white", font=("Arial", 10, "bold"),
                   command=self.save_data).pack(side="left", fill="x", expand=True, padx=2)
         top_f = tk.LabelFrame(s9, text="Background Subtraction Controls", padx=10, pady=10, bg=bg)
@@ -720,6 +772,18 @@ class DarePyGUI:
 
         tk.Button(incoherent_options_f, text="RUN SELECTED INCOHERENT SUBTRACTIONS", bg="#2196F3", fg="white",
                   font=("Arial", 10, "bold"), command=self.run_reviewed_incoherent).pack(fill='x', pady=(8, 2))
+
+    def preview_configuration(self):
+        """Snapshot current controls for a read-only preview, without saving YAML."""
+        import copy
+        config=copy.deepcopy(self.config_dict)
+        for section,entries in self.entries.items():
+            for path,widget in entries.items():
+                raw=widget.get();value=raw if isinstance(raw,bool) else self._parse_string(raw)
+                target=config.setdefault(section,{})
+                for key in path[:-1]:target=target.setdefault(key,{})
+                target[path[-1]]=value
+        return config
 
     def solvent_references_saved(self, references):
         self.config_dict.setdefault('merging_settings', {})['background_references'] = references
@@ -789,6 +853,7 @@ class DarePyGUI:
                 return
             if self.merge_review.save():
                 self.run_script('caller_merging.py', ('--merging-only',))
+                self._reviewed_merge_running = getattr(self, '_active_process', None) is not None
         except ValueError as error:
             messagebox.showerror('Merge review', str(error))
 
@@ -1076,6 +1141,9 @@ class DarePyGUI:
             elif kind == 'done':
                 process.stdin.close()
                 self._active_process = None
+                if script_name == 'caller_merging.py' and getattr(self, '_reviewed_merge_running', False):
+                    self._open_merged_results_once = value == 0
+                    self._reviewed_merge_running = False
                 if value == 0:
                     self.log_to_console(f"FINISHED: {script_name}")
                 else:

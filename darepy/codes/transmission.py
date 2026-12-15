@@ -133,7 +133,10 @@ def trans_calc_reference(config, result, class_files):
                     sys.exit(f'[ERROR] Missing region specifications inside transmission_coordinates for distance {dist}m.')
 
                 c = coordinates[matched_key]
-                mask[c[0]:c[1], c[2]:c[3]] = 1
+                from mask_geometry import region_mask
+                mask = region_mask(img.shape, c).astype(float)
+                if not mask.any():
+                    raise ValueError(f'Transmission region contains no pixels at {dist}m.')
                 EB_ref = float(np.sum(img * mask))
                 # used for correcting the transmisison in 20261374
                 #if dist == 2.5:

@@ -21,6 +21,8 @@ if codes_dir not in sys.path:
     sys.path.insert(0, codes_dir)
 
 from utils import load_hdf, find_hdf_filename, load_config, load_instrument_registry
+from center_selection import CenterSelectionTools
+from image_display import ImageDisplayControls, intensity_norm
 
 # ==========================================
 # %% Configuration & Path Resolution
@@ -74,7 +76,7 @@ dist_key = float(Detector_distance)
 
 # ----------------------------------------------------------------------
 # %% Center Finder Click Handler (Pure Interactive Circle Mode)
-class CenterDeterminationManager:
+class CenterDeterminationManager(CenterSelectionTools):
     try:
         matplotlib.use('Qt5Agg')
     except:
@@ -106,13 +108,10 @@ class CenterDeterminationManager:
 
     def connect(self):
         # Adjusted layout slightly to make clear room for buttons and the colorbar axis
-        self.fig.subplots_adjust(left=0.22, right=0.85)
+        self.fig.subplots_adjust(left=0.22, right=0.85, bottom=.23)
+        self.build_center_tools()
         self.redraw_axes()
-
-        # Keep a dedicated clean button on the left sidebar panel
-        ax_clear = self.fig.add_axes([0.02, 0.65, 0.15, 0.05])
-        self.btn_clear = Button(ax_clear, 'Reset Circle')
-        self.btn_clear.on_clicked(self.clear_clicks)
+        self.display_controls = ImageDisplayControls(self, lambda: self.raw_img, 'colorbar')
 
         # Connect core mouse events for placement and dragging
         self.fig.canvas.mpl_connect('button_press_event', self.on_press)
@@ -129,23 +128,19 @@ class CenterDeterminationManager:
         self.overlay_patch = None
         self.center_marker = None
         self.redraw_axes()
+        self.reset_center_tools()
 
     def redraw_axes(self):
         """Re-renders canvas frame updates smoothly."""
         self.ax.clear()
 
-        # Prevent log(0) warnings by clipping zeros natively
-        safe_img = np.where(self.raw_img <= 0, 1e-4, self.raw_img)
-
-        if self.scale_mode == 'lin':
-            self.im = self.ax.imshow(self.raw_img, origin='lower', cmap='jet', clim=self.clim)
-        elif self.scale_mode == 'log':
-            self.im = self.ax.imshow(np.log(safe_img), origin='lower', cmap='jet', clim=self.clim)
+        self.im = self.ax.imshow(self.raw_img, origin='lower', cmap='jet',
+                                 norm=intensity_norm(self.raw_img, self.clim, self.scale_mode))
 
         # --- COLORBAR ADDED HERE ---
         # Generate it on the first draw, update it seamlessly on redraws to prevent glitches
         if self.colorbar is None:
-            cax = self.fig.add_axes([0.87, 0.11, 0.03, 0.77])  # Fixed position in the right margin
+            cax = self.fig.add_axes([0.87, 0.23, 0.03, 0.65])
             self.colorbar = self.fig.colorbar(self.im, cax=cax)
             self.colorbar.set_label('Intensity (Counts)', rotation=270, labelpad=15)
         else:
@@ -168,10 +163,15 @@ class CenterDeterminationManager:
         elif self.center_x is not None:
             self.center_marker = self.ax.plot(self.center_x, self.center_y, 'ro', markersize=6)
 
+        if self.center_mode == 'Ring points' and self.clicks:
+            self.ax.plot(*np.asarray(self.clicks).T, 'rx', markersize=8)
+
         self.fig.canvas.draw_idle()
 
     def on_press(self, event):
         if event.inaxes != self.ax:
+            return
+        if self.center_selection_press(event):
             return
 
         # --- DRAG / RESIZE LOGIC FOR EXISTING CIRCLE ---
@@ -250,9 +250,13 @@ class CenterDeterminationManager:
         self.ax.set_title(f"Interactive Beam Center Alignment\nDistance: {dist_key}m | Position: [{self.center_x:.2f}, {self.center_y:.2f}]")
 
     def on_key(self, event):
+        if getattr(event, '_darepy_display_key', False):
+            return
+        if self.nudge_center(event.key):
+            return
         if event.key == 'enter':
             if self.circle_radius is None:
-                print("[WARNING] Please click a second point to define a radius.")
+                print("[WARNING] Define a manual circle or calculate the selected centre first.")
                 return
 
             plt.close(self.fig)
@@ -267,15 +271,12 @@ class CenterDeterminationManager:
         fig_results, axes_results = plt.subplots(1, 1, figsize=(8, 7))
         fig_results.suptitle('SANS Beam Center Analysis Results', fontsize=16)
 
-        safe_img = np.where(self.raw_img <= 0, 1e-4, self.raw_img)
-        if self.scale_mode == 'lin':
-            im = axes_results.imshow(self.raw_img, origin='lower', cmap='jet', clim=self.clim)
-        elif self.scale_mode == 'log':
-            im = axes_results.imshow(np.log(safe_img), origin='lower', cmap='jet', clim=self.clim)
+        im = axes_results.imshow(self.raw_img, origin='lower', cmap='jet',
+                                 norm=intensity_norm(self.raw_img, self.clim, self.scale_mode))
 
         axes_results.plot(self.center_x, self.center_y, 'wx', markersize=15, mew=2)
         axes_results.add_patch(plt.Circle((self.center_x, self.center_y), self.circle_radius, color='white', fill=False, linestyle='--', linewidth=2))
-        axes_results.set_title(f'Calculated Center (CIRCLE): X={np.round(self.center_x,2)}, Y={np.round(self.center_y,2)}')
+        axes_results.set_title(f'Beam centre ({self.center_mode}): X={self.center_x:.2f}, Y={self.center_y:.2f}')
 
         # Attach matching scale colorbar to the final calculations window too
         cbar_results = fig_results.colorbar(im, ax=axes_results, fraction=0.046, pad=0.04)

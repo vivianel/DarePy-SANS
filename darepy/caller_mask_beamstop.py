@@ -22,6 +22,9 @@ if codes_dir not in sys.path:
     sys.path.insert(0, codes_dir)
 
 from utils import load_hdf, find_hdf_filename, load_config
+from mask_geometry import region_mask
+from mask_selection import ShapePalette
+from image_display import ImageDisplayControls, intensity_norm
 
 # ==========================================
 # %% Configuration & Path Resolution
@@ -98,7 +101,7 @@ class MaskTransmissionManager:
         matplotlib.use('TkAgg')
 
     def __init__(self, img_data, clim_limits, scale_mode, initial_fig, initial_ax, inst_name):
-        self.img_data = img_data.copy()
+        self.img_data = np.asarray(img_data, dtype=float).copy()
         self.clim = clim_limits
         self.scale_mode = scale_mode
         self.instrument = inst_name
@@ -125,6 +128,11 @@ class MaskTransmissionManager:
         self.user_aborted = False  # Soft abort tracking flag
 
     def connect(self):
+        if hasattr(self, 'display_controls'):
+            self.display_controls.close()
+        initial_tool = getattr(getattr(self, 'palette', None), 'tool', '4 corners')
+        if hasattr(self, 'palette'):
+            self.palette.close()
         self.disconnect_listeners()
         self.clicks = []
         self.pending_coords = None
@@ -134,24 +142,21 @@ class MaskTransmissionManager:
 
         if self.current_state == 'bs_collect':
             self.fig.suptitle('SANS Masking Setup: Step 1 - Define Beam Stops', fontsize=14, color='darkblue')
-            title = (f'Area {self.current_bs_count + 1}: Click 4 corners.\n'
-                     f'Press [m] to commit & add another | [r] to reset current area | [ENTER] to finish Step 1.')
+            title = (f'Area {self.current_bs_count + 1}: Choose a shape on the left.\n'
+                     '[m] Add mask | [r] Reset | [Enter] Next')
             img_to_display = self.img_masked_bs
         elif self.current_state == 'transmission':
             self.fig.suptitle('SANS Masking Setup: Step 2 - Select Transmission Area', fontsize=14, color='darkorange')
-            title = 'Click 4 corners. Press [r] to reset | [ENTER] to save and view Final Results.'
+            title = 'Select transmission pixels with a shape.\n[r] Reset | [Enter] Finish'
             img_to_display = self.img_data
         else:
             return
 
         self.ax.set_title(title, fontsize=10)
 
-        with np.errstate(invalid='ignore', divide='ignore'):
-            if self.scale_mode == 'lin':
-                im = self.ax.imshow(img_to_display, origin='lower', cmap='jet', clim=self.clim)
-            elif self.scale_mode == 'log':
-                safe_img = np.where(img_to_display <= 0, 1e-4, img_to_display)
-                im = self.ax.imshow(np.log(safe_img), origin='lower', cmap='jet', clim=self.clim)
+        self.fig.subplots_adjust(bottom=.23)
+        self.im = self.ax.imshow(img_to_display, origin='lower', cmap='jet',
+                                 norm=intensity_norm(img_to_display, self.clim, self.scale_mode))
 
         if not hasattr(self, 'cax_bar') or self.cax_bar not in self.fig.axes:
             divider = make_axes_locatable(self.ax)
@@ -159,8 +164,16 @@ class MaskTransmissionManager:
         else:
             self.cax_bar.clear()
 
-        self.cbar = self.fig.colorbar(im, cax=self.cax_bar)
+        self.cbar = self.fig.colorbar(self.im, cax=self.cax_bar)
+        self.cbar.set_label('Intensity (Counts)')
         self.ax.grid(which='major', color='w', linestyle='--', linewidth=1)
+        self.palette = ShapePalette(self.fig, self.ax, self.select_region, self.reset_region,
+                                    onundo=self.undo_mask if self.current_state == 'bs_collect' else None,
+                                    onadd=(lambda e: self.on_key(type('Key', (), {'key': 'm'})())) if self.current_state == 'bs_collect' else None,
+                                    onfinish=lambda e: self.on_key(type('Key', (), {'key': 'enter'})()),
+                                    initial=initial_tool)
+        self.display_controls = ImageDisplayControls(
+            self, lambda: self.img_masked_bs if self.current_state == 'bs_collect' else self.img_data, 'cbar')
         self.fig.canvas.draw_idle()
 
         self.cid_click = self.fig.canvas.mpl_connect('button_press_event', lambda event: self.on_click(event, 4))
@@ -168,6 +181,8 @@ class MaskTransmissionManager:
         self.cid_close = self.fig.canvas.mpl_connect('close_event', self.on_close)
 
     def disconnect_listeners(self):
+        if hasattr(self, 'palette'):
+            self.palette.detach_selector()
         if self.cid_click is not None:
             self.fig.canvas.mpl_disconnect(self.cid_click)
             self.cid_click = None
@@ -188,6 +203,10 @@ class MaskTransmissionManager:
         self.temp_artists = []
 
     def on_click(self, event, click_limit):
+        if self.palette.tool != '4 corners' or event.button != 1:
+            return
+        if getattr(self.fig.canvas.toolbar, 'mode', ''):
+            return
         if event.inaxes == self.ax:
             if len(self.clicks) < click_limit:
                 self.clicks.append([event.xdata, event.ydata])
@@ -209,32 +228,56 @@ class MaskTransmissionManager:
                     self.temp_artists.append(rect)
 
                     if self.current_state == 'bs_collect':
-                        self.ax.set_title("Mask drawn! Press [m] to add another, [r] to redraw, or [ENTER] to advance.", fontsize=9, color='red')
+                        self.ax.set_title("Mask drawn!\n[m] Add mask | [r] Redraw | [Enter] Next", fontsize=9, color='red')
                     elif self.current_state == 'transmission':
-                        self.ax.set_title("Transmission area drawn! Press [r] to redraw or [ENTER] to complete.", fontsize=9, color='red')
+                        self.ax.set_title("Transmission area drawn!\n[r] Redraw | [Enter] Finish", fontsize=9, color='red')
 
                     self.fig.canvas.draw_idle()
 
+    def select_region(self, region):
+        mask = region_mask(self.img_data.shape, region)
+        if not mask.any():
+            self.pending_coords = None
+            print('[WARNING] Selection contains no detector pixels. Draw a larger region.')
+            return
+        self.pending_coords = region
+        self.clear_temp_artists()
+        # Show the actual selected pixels, including the constrained circle/freehand.
+        preview = np.ma.masked_where(~mask, np.ones(mask.shape))
+        self.temp_artists.append(self.ax.imshow(preview, origin='lower', cmap='Reds', vmin=0, vmax=1, alpha=.25))
+        self.fig.canvas.draw_idle()
+        print(f'[SELECTED] {mask.sum()} pixels. Add mask [m] or finish [Enter].')
+
+    def reset_region(self, event=None):
+        self.clicks = []
+        self.pending_coords = None
+        self.clear_temp_artists()
+        selector = getattr(getattr(self, 'palette', None), 'selector', None)
+        if selector is not None:
+            selector.clear()
+        self.fig.canvas.draw_idle()
+
+    def undo_mask(self, event=None):
+        if self.bs_masks_dict:
+            self.bs_masks_dict.pop(next(reversed(self.bs_masks_dict)))
+            self.current_bs_count = len(self.bs_masks_dict)
+            self.img_masked_bs = self.img_data.copy()
+            self.img_masked_bs[region_mask(self.img_data.shape, self.bs_masks_dict)] = np.nan
+        self.connect()
+
     def on_key(self, event):
+        if getattr(event, '_darepy_display_key', False):
+            return
         # [m] Key: Commit current beamstop mask and clear canvas to accept a brand new one
         if event.key == 'm' and self.current_state == 'bs_collect':
             if self.pending_coords is not None:
                 self.confirm_beamstop()
             else:
-                print("Cannot add mask yet. You must select 4 corners first.")
+                print("Select a region first.")
 
         # [r] Key: Reset current selection markers to re-click your 4 corners
         elif event.key == 'r':
-            print("[RESET] Cleared temporary points. Try selecting this area again.")
-            self.clicks = []
-            self.pending_coords = None
-            self.clear_temp_artists()
-            if self.current_state == 'bs_collect':
-                self.ax.set_title(f'Area {self.current_bs_count + 1}: Click 4 corners.\n'
-                                  f'Press [m] to commit & add another | [r] to reset current area | [ENTER] to finish Step 1.', fontsize=10)
-            elif self.current_state == 'transmission':
-                self.ax.set_title('Click 4 corners. Press [r] to reset | [ENTER] to save and view Final Results.', fontsize=10)
-            self.fig.canvas.draw_idle()
+            self.reset_region()
 
         # [ENTER] Key: Move forward
         elif event.key == 'enter':
@@ -251,7 +294,9 @@ class MaskTransmissionManager:
                     self.switching_step = True
                     self.confirm_transmission()
                 else:
-                    print("Cannot finalize transmission yet. You must click 4 corners first.")
+                    print("Select a transmission region first.")
+        elif event.key in ('ctrl+z', 'backspace') and self.current_state == 'bs_collect':
+            self.undo_mask()
 
     def on_close(self, event):
         """Triggers a soft abort tracking flag without taking down the interactive kernel."""
@@ -274,13 +319,16 @@ class MaskTransmissionManager:
         self.current_bs_count += 1
         key = f'bs_{self.current_bs_count}'
         self.bs_masks_dict[key] = coords
-        print(f"[COMMIT MASK] Stored {key}: [Ymin, Ymax, Xmin, Xmax] = {coords}")
+        print(f"[COMMIT MASK] Stored {key}: {coords}")
 
-        Ymin, Ymax, Xmin, Xmax = coords
-        self.img_masked_bs[Ymin:Ymax, Xmin:Xmax] = np.nan
+        self.img_masked_bs[region_mask(self.img_data.shape, coords)] = np.nan
         self.connect()
 
     def confirm_transmission(self):
+        if not region_mask(self.img_data.shape, self.pending_coords).any():
+            print('[WARNING] Select a transmission region containing detector pixels.')
+            self.switching_step = False
+            return
         self.saved_trans = self.pending_coords
         print(f'[CONFIRMED] Transmission area configured: {self.saved_trans}')
         self.disconnect_listeners()
@@ -291,19 +339,16 @@ class MaskTransmissionManager:
     def _plot_final_results(self):
         fig_results, axes_results = plt.subplots(1, 1, figsize=(7, 7))
 
-        with np.errstate(invalid='ignore', divide='ignore'):
-            if self.scale_mode == 'lin':
-                im = axes_results.imshow(self.img_masked_bs, origin='lower', cmap='jet', clim=self.clim)
-            elif self.scale_mode == 'log':
-                safe_img = np.where(self.img_masked_bs <= 0, 1e-4, self.img_masked_bs)
-                im = axes_results.imshow(np.log(safe_img), origin='lower', cmap='jet', clim=self.clim)
+        im = axes_results.imshow(self.img_masked_bs, origin='lower', cmap='jet',
+                                 norm=intensity_norm(self.img_masked_bs, self.clim, self.scale_mode))
 
         divider = make_axes_locatable(axes_results)
         cax = divider.append_axes("right", size="5%", pad=0.1)
         fig_results.colorbar(im, cax=cax)
 
         if self.saved_trans:
-            axes_results.add_patch(plt.Rectangle((self.saved_trans[2], self.saved_trans[0]), self.saved_trans[3]-self.saved_trans[2], self.saved_trans[1]-self.saved_trans[0], linewidth=2, edgecolor='red', facecolor='none'))
+            selected = region_mask(self.img_data.shape, self.saved_trans)
+            axes_results.contour(selected, levels=[.5], colors='red', linewidths=2)
         axes_results.set_title('Configured Calibration Masks')
         plt.show()
 # ==========================================
